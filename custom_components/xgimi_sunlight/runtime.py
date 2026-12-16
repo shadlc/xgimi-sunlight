@@ -126,6 +126,8 @@ class XgimiRuntime:
     capturing: bool = field(default=False, init=False, repr=False)
     _listeners: list[Callable[[], None]] = field(default_factory=list)
     _refreshing: bool = field(default=False, init=False, repr=False)
+    # Bumped on every command; a resync whose replies straddle a command is stale.
+    _command_seq: int = field(default=0, init=False, repr=False)
 
     def set_capturing(self, value: bool) -> None:
         """Record that a capture is running so the UI can show it."""
@@ -156,6 +158,7 @@ class XgimiRuntime:
             changed = False
             channel = self.state_channel
             frames: list[dict[str, Any]] = []
+            seq_before = self._command_seq
             if channel is not None and channel.connected:
                 frames = await channel.async_collect(
                     [
@@ -165,6 +168,9 @@ class XgimiRuntime:
                     ACTION_LIGHT_QUERY,
                     timeout=LIGHT_QUERY_WINDOW,
                 )
+            if self._command_seq != seq_before:
+                _LOGGER.debug("Discarding lamp resync: a command was sent meanwhile")
+                return
             for frame in frames:
                 for key, value in (parse_light_query(frame) or {}).items():
                     if target.get(key) != value:
@@ -177,6 +183,7 @@ class XgimiRuntime:
 
     async def async_send(self, command: Command, *, hold: bool = False) -> SendResult:
         """Send a command over TCP when the channel is up, else over UDP."""
+        self._command_seq += 1
         channel = self.state_channel
         if channel is not None and channel.connected:
             payload = build_payload_dict(self.client.msgid, command, hold=hold)
